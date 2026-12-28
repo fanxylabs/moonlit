@@ -1,0 +1,835 @@
+diff --git a/filters/f_output_chain.c b/filters/f_output_chain.c
+index e42c7a1..84db935 100644
+--- a/filters/f_output_chain.c
++++ b/filters/f_output_chain.c
+@@ -79,6 +79,8 @@ struct mp_user_filter {
+     bool failed;
+     bool error_eof_sent;
+     bool in_eof;
++
++    struct mp_frame held, after;    // only for the first one: the newest skipped frame
+ };
+ 
+ static void update_output_caps(struct chain *p)
+@@ -153,6 +155,17 @@ static void check_in_format_change(struct mp_user_filter *u,
+     }
+ }
+ 
++// The player throws these away on the way to the place of a precise seek, so no filter
++// has to work on them. The last few are left, because filters look back.
++static bool is_skipped(struct chain *p, struct mp_frame frame)
++{
++    if (frame.type != MP_FRAME_VIDEO)
++        return false;
++    struct mp_image *img = frame.data;
++    return img->pts != MP_NOPTS_VALUE && img->nominal_fps > 1 &&
++           img->pts + 3.5 / img->nominal_fps < p->public.skip_to;
++}
++
+ static void user_wrapper_process(struct mp_filter *f)
+ {
+     struct mp_user_filter *u = f->priv;
+@@ -194,11 +207,34 @@ static void user_wrapper_process(struct mp_filter *f)
+         return;
+     }
+ 
+-    if (mp_pin_can_transfer_data(u->f->pins[0], f->ppins[0])) {
+-        struct mp_frame frame = mp_pin_out_read(f->ppins[0]);
++    if (u->after.type ? mp_pin_in_needs_data(u->f->pins[0])
++                      : mp_pin_can_transfer_data(u->f->pins[0], f->ppins[0]))
++    {
++        struct mp_frame frame = u->after;
++        u->after = MP_NO_FRAME;
++        if (!frame.type)
++            frame = mp_pin_out_read(f->ppins[0]);
+ 
+         check_in_format_change(u, frame);
+ 
++        if (u == p->input) {
++            struct mp_frame old = u->held;
++            u->held = MP_NO_FRAME;
++            if (is_skipped(p, frame)) {
++                mp_frame_unref(&old);
++                u->held = frame;
++                mp_filter_internal_mark_progress(f);
++                return;
++            }
++            if (frame.type == MP_FRAME_EOF && old.type) {
++                u->after = frame;   // the player shows the last frame then
++                frame = old;
++                mp_filter_internal_mark_progress(f);
++            } else {
++                mp_frame_unref(&old);
++            }
++        }
++
+         double pts = mp_frame_get_pts(frame);
+         if (pts != MP_NOPTS_VALUE)
+             u->last_in_pts = pts;
+@@ -231,6 +267,8 @@ static void user_wrapper_reset(struct mp_filter *f)
+ {
+     struct mp_user_filter *u = f->priv;
+ 
++    mp_frame_unref(&u->held);
++    mp_frame_unref(&u->after);
+     u->error_eof_sent = false;
+     u->in_eof = false;
+     u->last_in_pts = u->last_out_pts = MP_NOPTS_VALUE;
+@@ -240,6 +278,8 @@ static void user_wrapper_destroy(struct mp_filter *f)
+ {
+     struct mp_user_filter *u = f->priv;
+ 
++    mp_frame_unref(&u->held);
++    mp_frame_unref(&u->after);
+     struct m_option dummy = {.type = &m_option_type_obj_settings_list};
+     m_option_free(&dummy, &u->args);
+ 
+@@ -378,7 +418,7 @@ static double get_display_fps(struct mp_stream_info *i)
+     struct chain *p = i->priv;
+     double res = 0;
+     if (p->vo)
+-        vo_control(p->vo, VOCTRL_GET_DISPLAY_FPS, &res);
++        res = vo_get_display_fps(p->vo); // includes the override and does not wait
+     return res;
+ }
+ 
+@@ -701,6 +741,10 @@ static void create_video_things(struct chain *p)
+     p->stream_info.priv = p;
+     p->stream_info.get_display_fps = get_display_fps;
+     p->stream_info.get_display_res = get_display_res;
++    p->public.skip_to = -INFINITY;
++    p->public.speed = 1;
++    p->stream_info.skip_to = &p->public.skip_to;
++    p->stream_info.speed = &p->public.speed;
+ 
+     p->f->stream_info = &p->stream_info;
+ 
+diff --git a/filters/f_output_chain.h b/filters/f_output_chain.h
+index a9c0227..68d7521 100644
+--- a/filters/f_output_chain.h
++++ b/filters/f_output_chain.h
+@@ -31,6 +31,8 @@ struct mp_output_chain {
+     struct mp_image_params input_params;
+     struct mp_image_params output_params;
+     double container_fps;
++    double skip_to;
++    double speed;
+     void (*update_subtitles)(void *ctx, double pts);
+     void *update_subtitles_ctx;
+ 
+diff --git a/filters/filter.h b/filters/filter.h
+index 5bf1e48..24dd944 100644
+--- a/filters/filter.h
++++ b/filters/filter.h
+@@ -409,6 +409,11 @@ struct mp_stream_info {
+     bool rotate90;
+     bool force_swdec;
+     struct vo *dr_vo; // for calling vo_get_image()
++
++    // Set by the player before it asks for a frame. Frames before skip_to are
++    // thrown away because of a precise seek. Either can be NULL.
++    const double *skip_to;
++    const double *speed;
+ };
+ 
+ // Search for a parent filter (including f) that has this set, and return it.
+diff --git a/filters/user_filters.c b/filters/user_filters.c
+index ea7b69c..d23edbf 100644
+--- a/filters/user_filters.c
++++ b/filters/user_filters.c
+@@ -100,6 +100,8 @@ const struct mp_user_filter_entry *vf_list[] = {
+ #endif
+ #if HAVE_D3D_HWACCEL
+     &vf_d3d11vpp,
++    &vf_fruc,
++    &vf_degrain,
+ #endif
+ #if HAVE_AMF
+     &vf_amf_frc,
+diff --git a/filters/user_filters.h b/filters/user_filters.h
+index f2c31ef..2a8ee7e 100644
+--- a/filters/user_filters.h
++++ b/filters/user_filters.h
+@@ -36,6 +36,8 @@ extern const struct mp_user_filter_entry vf_format;
+ extern const struct mp_user_filter_entry vf_vdpaupp;
+ extern const struct mp_user_filter_entry vf_vavpp;
+ extern const struct mp_user_filter_entry vf_d3d11vpp;
++extern const struct mp_user_filter_entry vf_fruc;
++extern const struct mp_user_filter_entry vf_degrain;
+ extern const struct mp_user_filter_entry vf_amf_frc;
+ extern const struct mp_user_filter_entry vf_fingerprint;
+ extern const struct mp_user_filter_entry vf_gpu;
+diff --git a/meson.build b/meson.build
+index 656d156..39ba1d8 100644
+--- a/meson.build
++++ b/meson.build
+@@ -29,6 +29,14 @@ libswscale = dependency('libswscale', version: '>= 7.5.100')
+ 
+ libplacebo = dependency('libplacebo', version: '>=7.387.0',
+                 default_options: ['default_library=static', 'demos=false'])
++# Linked in, so that context.c in video/out/d3d11 can replace one of its calls.
++libplacebo = declare_dependency(
++    dependencies: libplacebo.partial_dependency(includes: true, compile_args: true),
++    compile_args: '-DPL_STATIC',
++    link_args: ['-Wl,--wrap=pl_buf_read', '-l:libplacebo.a', '-lshaderc_shared', '-lspirv-cross-c-shared',
++                '-l:liblcms2.dll.a', '-l:libdovi.dll.a', '-lvulkan-1', '-lshlwapi', '-lversion', '-lstdc++'],
++    version: libplacebo.version(),
++    variables: {'pl_has_vulkan': libplacebo.get_variable('pl_has_vulkan', default_value: '0')})
+ 
+ libass = dependency('libass', version: '>= 0.12.2')
+ 
+@@ -1439,7 +1447,10 @@ d3d_hwaccel = get_option('d3d-hwaccel').require(
+ features += {'d3d-hwaccel': d3d_hwaccel.allowed()}
+ if features['d3d-hwaccel']
+     sources += files('video/d3d.c',
+-                     'video/filter/vf_d3d11vpp.c')
++                     'video/filter/vf_d3d11vpp.c',
++                     'video/filter/vf_degrain.c',
++                     'video/filter/vf_fruc.c',
++                     'video/filter/vf_fruc_flow.c')
+ endif
+ 
+ amf = cc.has_header('AMF/core/Factory.h', required:
+diff --git a/player/video.c b/player/video.c
+index 7043f56..b2e5e12 100644
+--- a/player/video.c
++++ b/player/video.c
+@@ -538,6 +538,9 @@ static int video_output_image(struct MPContext *mpctx, bool *logical_eof)
+     if (vo_c->is_sparse)
+         hrseek = false;
+ 
++    vo_c->filter->skip_to = hrseek ? hrseek_pts - tolerance : -INFINITY;
++    vo_c->filter->speed = mpctx->video_speed;
++
+     if (have_new_frame(mpctx, false))
+         return VD_NEW_FRAME;
+ 
+diff --git a/video/decode/vd_lavc.c b/video/decode/vd_lavc.c
+index a1834e2..463bc78 100644
+--- a/video/decode/vd_lavc.c
++++ b/video/decode/vd_lavc.c
+@@ -19,6 +19,7 @@
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <assert.h>
++#include <stdatomic.h>
+ #include <stdbool.h>
+ 
+ #include <libavcodec/avcodec.h>
+@@ -60,12 +61,13 @@ static void init_avctx(struct mp_filter *vd);
+ static void uninit_avctx(struct mp_filter *vd);
+ 
+ static int get_buffer2_direct(AVCodecContext *avctx, AVFrame *pic, int flags);
++static int get_buffer2_hwdec(AVCodecContext *avctx, AVFrame *pic, int flags);
+ static enum AVPixelFormat get_format_hwdec(struct AVCodecContext *avctx,
+                                            const enum AVPixelFormat *pix_fmt);
+ static int hwdec_opt_help(struct mp_log *log, const m_option_t *opt,
+                           struct bstr name);
+ 
+-#define HWDEC_DELAY_QUEUE_COUNT 4
++#define HWDEC_DELAY_QUEUE_COUNT 2
+ #define HWDEC_WAIT_KEYFRAME_COUNT 96
+ 
+ // Fallback number of extra surfaces for fixed-size hw frame pools, if the
+@@ -243,6 +245,10 @@ typedef struct lavc_ctx {
+     AVBufferRef *hwdec_dev;
+ 
+     bool hwdec_request_reinit;
++    bool hwdec_small_pool;  // sized by the level of the stream
++    bool hwdec_grow;        // start again with a full pool
++    bool hwdec_full_pool;   // the stream needed more than its level allows
++    atomic_bool hwdec_pool_empty;  // set by the threads of the decoder
+     int hwdec_fail_count;
+ 
+     struct mp_image_pool *hwdec_swpool;
+@@ -823,6 +829,11 @@ static void init_avctx(struct mp_filter *vd)
+         avctx->get_buffer2 = get_buffer2_direct;
+     }
+ 
++    if (ctx->use_hwdec) {
++        avctx->opaque = vd;
++        avctx->get_buffer2 = get_buffer2_hwdec;
++    }
++
+     avctx->flags |= lavc_param->bitexact ? AV_CODEC_FLAG_BITEXACT : 0;
+     avctx->flags2 |= lavc_param->fast ? AV_CODEC_FLAG2_FAST : 0;
+ 
+@@ -975,6 +986,39 @@ static int hwdec_get_extra_frames(vd_ffmpeg_ctx *ctx)
+     return extra + hint;
+ }
+ 
++// libavcodec always counts 16 reference pictures for H.264 and HEVC. The level
++// of a stream allows fewer at large sizes, e.g. 6 in 4K HEVC. Returns how many
++// surfaces of the 16 can be left out.
++static int hwdec_get_spare_frames(AVCodecContext *avctx)
++{
++    static const struct { int level, size; } hevc[] = {
++        {30, 36864}, {60, 122880}, {63, 245760}, {90, 552960}, {93, 983040},
++        {123, 2228224}, {156, 8912896}, {186, 35651584},
++    }, h264[] = {
++        {10, 396}, {11, 900}, {20, 2376}, {21, 4752}, {30, 8100}, {31, 18000},
++        {32, 20480}, {41, 32768}, {42, 34816}, {50, 110400}, {52, 184320},
++        {62, 696320},
++    };
++    int64_t size = avctx->coded_width * (int64_t)avctx->coded_height;
++    int max = 0, dpb = 16;
++    if (size <= 0 || avctx->level <= 0)
++        return 0;
++    if (avctx->codec_id == AV_CODEC_ID_HEVC) {
++        for (int n = 0; n < MP_ARRAY_SIZE(hevc) && !max; n++)
++            max = avctx->level <= hevc[n].level ? hevc[n].size : 0;
++        dpb = size <= max / 4 ? 16 : size <= max / 2 ? 12 : size <= max / 4 * 3 ? 8 :
++              size <= max ? 6 : 16;
++    } else if (avctx->codec_id == AV_CODEC_ID_H264) {
++        for (int n = 0; n < MP_ARRAY_SIZE(h264) && !max; n++)
++            max = avctx->level <= h264[n].level ? h264[n].size : 0;
++        size = (size + 255) / 256;
++        if (size <= max)
++            dpb = MPMAX(max / size, avctx->refs);
++    }
++    // 1 for the picture being decoded, 1 to be on the safe side
++    return MPMAX(16 - (dpb + 2), 0);
++}
++
+ static int init_generic_hwaccel(struct AVCodecContext *avctx, enum AVPixelFormat hw_fmt)
+ {
+     struct mp_filter *vd = avctx->opaque;
+@@ -1006,6 +1050,14 @@ static int init_generic_hwaccel(struct AVCodecContext *avctx, enum AVPixelFormat
+     if (new_fctx->initial_pool_size)
+         new_fctx->initial_pool_size += hwdec_get_extra_frames(ctx) - 1;
+ 
++    ctx->hwdec_small_pool = false;
++    atomic_store(&ctx->hwdec_pool_empty, false);
++    if (new_fctx->initial_pool_size && hw_fmt == AV_PIX_FMT_D3D11 && !ctx->hwdec_full_pool) {
++        int spare = hwdec_get_spare_frames(avctx);
++        new_fctx->initial_pool_size -= spare;
++        ctx->hwdec_small_pool = spare > 0;
++    }
++
+     const struct hwcontext_fns *fns =
+         hwdec_get_hwcontext_fns(new_fctx->device_ctx->type);
+ 
+@@ -1090,6 +1142,15 @@ static enum AVPixelFormat get_format_hwdec(struct AVCodecContext *avctx,
+     return select;
+ }
+ 
++static int get_buffer2_hwdec(AVCodecContext *avctx, AVFrame *pic, int flags)
++{
++    vd_ffmpeg_ctx *ctx = ((struct mp_filter *)avctx->opaque)->priv;
++    int ret = avcodec_default_get_buffer2(avctx, pic, flags);
++    if (ret < 0 && ctx->hwdec_small_pool)
++        atomic_store(&ctx->hwdec_pool_empty, true);
++    return ret;
++}
++
+ static int get_buffer2_direct(AVCodecContext *avctx, AVFrame *pic, int flags)
+ {
+     struct mp_filter *vd = avctx->opaque;
+@@ -1213,6 +1274,14 @@ static void handle_err(struct mp_filter *vd)
+     MP_WARN(vd, "Error while decoding frame%s!\n",
+             ctx->use_hwdec ? " (hardware decoding)" : "");
+ 
++    if (ctx->use_hwdec && atomic_load(&ctx->hwdec_pool_empty)) {
++        // The stream breaks the limits of its level: again with all surfaces.
++        ctx->hwdec_small_pool = false;
++        ctx->hwdec_full_pool = true;
++        ctx->hwdec_grow = true;
++        return;
++    }
++
+     if (ctx->use_hwdec) {
+         ctx->hwdec_fail_count += 1;
+         if (ctx->hwdec_fail_count >= hwdec_opts->software_fallback)
+@@ -1347,7 +1416,7 @@ static int receive_frame(struct mp_filter *vd, struct mp_frame *out_frame)
+ 
+     int ret = decode_frame(vd);
+ 
+-    if (ctx->hwdec_failed) {
++    if (ctx->hwdec_failed || ctx->hwdec_grow) {
+         // Failed hardware decoding? Try the next one, and eventually software.
+         struct demux_packet **pkts = ctx->sent_packets;
+         int num_pkts = ctx->num_sent_packets;
+@@ -1364,9 +1433,15 @@ static int receive_frame(struct mp_filter *vd, struct mp_frame *out_frame)
+          * decoding (and in practice, most hwdecs are hwaccels and so the
+          * decoder will successfully init even if the hwaccel fails later.)
+          */
+-        do {
+-            force_fallback(vd);
+-        } while (!ctx->avctx);
++        if (ctx->hwdec_grow) {
++            MP_WARN(vd, "The stream needs more surfaces than its level allows.\n");
++            ctx->hwdec_grow = false;
++            reinit(vd);
++        } else {
++            do {
++                force_fallback(vd);
++            } while (!ctx->avctx);
++        }
+ 
+         ctx->requeue_packets = pkts;
+         ctx->num_requeue_packets = num_pkts;
+diff --git a/video/filter/vf_d3d11vpp.c b/video/filter/vf_d3d11vpp.c
+index 6706c73..f3f57d5 100644
+--- a/video/filter/vf_d3d11vpp.c
++++ b/video/filter/vf_d3d11vpp.c
+@@ -104,6 +104,8 @@ struct priv {
+     ID3D11VideoContext *video_ctx;
+ 
+     ID3D11VideoProcessor *video_proc;
++    // Keeps the first place free for RTX Video HDR, see recreate_video_proc().
++    ID3D11VideoProcessor *placeholder;
+     ID3D11VideoProcessorEnumerator *vp_enum;
+     D3D11_VIDEO_FRAME_FORMAT d3d_frame_format;
+ 
+@@ -139,6 +141,7 @@ static void destroy_video_proc(struct mp_filter *vf)
+     if (p->video_proc)
+         ID3D11VideoProcessor_Release(p->video_proc);
+     p->video_proc = NULL;
++    SAFE_RELEASE(p->placeholder);
+ 
+     if (p->vp_enum)
+         ID3D11VideoProcessorEnumerator_Release(p->vp_enum);
+@@ -353,6 +356,18 @@ static int recreate_video_proc(struct mp_filter *vf)
+         goto fail;
+     }
+ 
++    // The NVIDIA driver gives each video processor of a device a place when it is
++    // used for the first time. RTX Video HDR is only right in the first place:
++    // in any other one the picture is far too strong and turns red. So another
++    // processor takes the first place while this one is used for the first time,
++    // and leaves it free again for the filter with HDR.
++    if (!want_nvidia_true_hdr(vf)) {
++        hr = ID3D11VideoDevice_CreateVideoProcessor(p->video_dev, p->vp_enum, rindex,
++                                                    &p->placeholder);
++        if (FAILED(hr))
++            p->placeholder = NULL;
++    }
++
+     p->num_past_views = rc_caps.PastFrames;
+     if (p->num_past_views)
+         MP_TARRAY_GROW(p, p->past_views, p->num_past_views - 1);
+@@ -618,8 +633,14 @@ static struct mp_image *render(struct mp_filter *vf)
+         .ppPastSurfaces = num_past ? p->past_views : NULL,
+         .ppFutureSurfaces = num_future ? p->future_views : NULL,
+     };
++    if (p->placeholder) {
++        // What it draws is drawn over right away.
++        ID3D11VideoContext_VideoProcessorBlt(p->video_ctx, p->placeholder,
++                                             out_view, p->output_seq, 1, &stream);
++    }
+     hr = ID3D11VideoContext_VideoProcessorBlt(p->video_ctx, p->video_proc,
+                                               out_view, p->output_seq, 1, &stream);
++    SAFE_RELEASE(p->placeholder);
+     if (FAILED(hr)) {
+         MP_ERR(vf, "VideoProcessorBlt failed.\n");
+         goto cleanup;
+diff --git a/video/out/d3d11/context.c b/video/out/d3d11/context.c
+index 8f6ee01..a265116 100644
+--- a/video/out/d3d11/context.c
++++ b/video/out/d3d11/context.c
+@@ -43,6 +43,8 @@ struct d3d11_opts {
+     int color_space;
+     bool exclusive_fs;
+     int output_mode;
++    int64_t present_hook;
++    int present_again;  // a new value shows the picture once more
+ };
+ 
+ #define OPT_BASE_STRUCT struct d3d11_opts
+@@ -96,6 +98,8 @@ const struct m_sub_options d3d11_conf = {
+             {"composition", 1}),
+             .flags = UPDATE_VO,
+         },
++        {"d3d11-present-hook", OPT_INT64(present_hook), .flags = UPDATE_VO},
++        {"d3d11-present-again", OPT_INT(present_again), .flags = UPDATE_VIDEO},
+         {0}
+     },
+     .defaults = &(const struct d3d11_opts) {
+@@ -111,6 +115,17 @@ const struct m_sub_options d3d11_conf = {
+     .size = sizeof(struct d3d11_opts)
+ };
+ 
++// The address of one is the value of d3d11-present-hook, for a program that uses
++// libmpv in its own process. It is called on the thread of the VO with each
++// finished picture, right before that is presented, and without one at the end.
++struct present_hook {
++    void (*call)(void *self, IDXGISwapChain *swapchain, int transfer);  // 0: SDR, 1: linear, 2: PQ
++    void *self;
++};
++
++// The fence of wait_for_card(). It holds its device, so the device must not keep it to the end.
++static const GUID fence_key = {0x5d8f0c3a, 0x7e1b, 0x4b57, {0x9c, 0x1d, 0x60, 0x2f, 0x35, 0x8e, 0x11, 0x47}};
++
+ struct priv {
+     struct d3d11_opts *opts;
+     struct m_config_cache *opts_cache;
+@@ -288,6 +303,12 @@ static void d3d11_swap_buffers(struct ra_swapchain *sw)
+ 
+     m_config_cache_update(p->opts_cache);
+ 
++    struct present_hook *hook = (struct present_hook *)(intptr_t)p->opts->present_hook;
++    if (hook) {
++        int trc = sw->ctx->shown_transfer;
++        hook->call(hook->self, p->swapchain, trc == PL_COLOR_TRC_PQ ? 2 : trc == PL_COLOR_TRC_LINEAR ? 1 : 0);
++    }
++
+     HRESULT hr = IDXGISwapChain_Present(p->swapchain, p->opts->sync_interval, 0);
+     if (hr == S_OK)
+         return;
+@@ -504,6 +525,13 @@ static void d3d11_uninit(struct ra_ctx *ctx)
+     if (p->device && (ID3D11Device_GetCreationFlags(p->device) & D3D11_CREATE_DEVICE_DEBUG))
+         mp_d3d11_get_debug_interfaces(ctx->log, &debug, &iqueue);
+ 
++    struct present_hook *hook = (struct present_hook *)(intptr_t)p->opts->present_hook;
++    if (hook)
++        hook->call(hook->self, NULL, 0);  // the device is going away
++
++    if (p->device)
++        ID3D11Device_SetPrivateData(p->device, &fence_key, 0, NULL);
++
+     if (p->swapchain)
+         IDXGISwapChain_SetFullscreenState(p->swapchain, FALSE, NULL);
+ 
+@@ -677,3 +705,65 @@ const struct ra_ctx_fns ra_ctx_d3d11 = {
+     .init               = d3d11_init,
+     .uninit             = d3d11_uninit,
+ };
++
++// libplacebo reads the brightness of every HDR picture back. The driver waits for the
++// graphics card in a busy loop there, which costs more than all the rest of the
++// playback. This waits for an event first. libplacebo
++// is linked in with --wrap=pl_buf_read for it.
++#include <d3d11_4.h>
++#include <libplacebo/d3d11.h>
++
++bool __real_pl_buf_read(pl_gpu gpu, pl_buf buf, size_t offset, void *dest, size_t size);
++bool __wrap_pl_buf_read(pl_gpu gpu, pl_buf buf, size_t offset, void *dest, size_t size);
++
++static void wait_for_card(ID3D11Device *dev)
++{
++    ID3D11Device5 *dev5 = NULL;
++    ID3D11DeviceContext *ctx = NULL;
++    ID3D11DeviceContext4 *ctx4 = NULL;
++    ID3D11Fence *fence = NULL;
++    HANDLE event = NULL;
++    UINT size = sizeof(fence);
++    if (FAILED(ID3D11Device_GetPrivateData(dev, &fence_key, &size, &fence)) || !fence) {
++        fence = NULL;
++        if (FAILED(ID3D11Device_QueryInterface(dev, &IID_ID3D11Device5, (void **)&dev5)) ||
++            FAILED(ID3D11Device5_CreateFence(dev5, 0, D3D11_FENCE_FLAG_NONE, &IID_ID3D11Fence, (void **)&fence)))
++            goto done;
++        ID3D11Device_SetPrivateDataInterface(dev, &fence_key, (IUnknown *)fence);
++    }
++    static _Atomic uint64_t last;
++    uint64_t value = ++last;
++    ID3D11Device_GetImmediateContext(dev, &ctx);
++    if (FAILED(ID3D11DeviceContext_QueryInterface(ctx, &IID_ID3D11DeviceContext4, (void **)&ctx4)) ||
++        FAILED(ID3D11DeviceContext4_Signal(ctx4, fence, value)))
++        goto done;
++    ID3D11DeviceContext_Flush(ctx);
++    if (ID3D11Fence_GetCompletedValue(fence) < value && (event = CreateEventW(NULL, FALSE, FALSE, NULL)) &&
++        SUCCEEDED(ID3D11Fence_SetEventOnCompletion(fence, value, event)))
++        WaitForSingleObject(event, 200);
++done:
++    if (event)
++        CloseHandle(event);
++    SAFE_RELEASE(ctx4);
++    SAFE_RELEASE(ctx);
++    SAFE_RELEASE(fence);
++    SAFE_RELEASE(dev5);
++}
++
++bool __wrap_pl_buf_read(pl_gpu gpu, pl_buf buf, size_t offset, void *dest, size_t size)
++{
++    pl_d3d11 d3d = pl_d3d11_get(gpu);
++    ID3D11Multithread *lock = NULL;
++    if (d3d) {
++        // Work of other threads in between would come before the reading.
++        ID3D11Device_QueryInterface(d3d->device, &IID_ID3D11Multithread, (void **)&lock);
++        if (lock)
++            ID3D11Multithread_Enter(lock);
++        wait_for_card(d3d->device);
++    }
++    bool ok = __real_pl_buf_read(gpu, buf, offset, dest, size);
++    if (lock)
++        ID3D11Multithread_Leave(lock);
++    SAFE_RELEASE(lock);
++    return ok;
++}
+diff --git a/video/out/gpu/context.h b/video/out/gpu/context.h
+index 68a3621..315e66a 100644
+--- a/video/out/gpu/context.h
++++ b/video/out/gpu/context.h
+@@ -20,6 +20,7 @@ struct ra_ctx_opts {
+ extern const struct m_sub_options ra_ctx_conf;
+ 
+ struct ra_ctx {
++    int shown_transfer;  // enum pl_color_transfer of the picture that is presented next
+     struct vo *vo;
+     struct ra *ra;
+     struct mpv_global *global;
+diff --git a/video/out/gpu/d3d11_helpers.c b/video/out/gpu/d3d11_helpers.c
+index 5b8bd89..aaf203d 100644
+--- a/video/out/gpu/d3d11_helpers.c
++++ b/video/out/gpu/d3d11_helpers.c
+@@ -471,6 +471,8 @@ static HRESULT create_device(struct mp_log *log, IDXGIAdapter1 *adapter,
+     D3D_DRIVER_TYPE type = warp ? D3D_DRIVER_TYPE_WARP
+                                 : D3D_DRIVER_TYPE_HARDWARE;
+     UINT flags = debug ? D3D11_CREATE_DEVICE_DEBUG : 0;
++    // The driver would do the same work in a thread of its own, at a higher cost.
++    flags |= D3D11_CREATE_DEVICE_PREVENT_INTERNAL_THREADING_OPTIMIZATIONS;
+     return pD3D11CreateDevice((IDXGIAdapter *)adapter, adapter ? D3D_DRIVER_TYPE_UNKNOWN : type,
+                               NULL, flags, levels, levels_len, D3D11_SDK_VERSION, dev, NULL, NULL);
+ }
+diff --git a/video/out/gpu_next/video.c b/video/out/gpu_next/video.c
+index d7558b9..3a67afb 100644
+--- a/video/out/gpu_next/video.c
++++ b/video/out/gpu_next/video.c
+@@ -151,6 +151,11 @@ struct mppl_video {
+     pl_options pars;
+     struct m_config_cache *opts_cache;
+     struct m_config_cache *next_opts_cache;
++    struct target_opts {
++        int prim, trc, peak, contrast, hint;
++        const char *gamut;
++    } target;  // see pick_target()
++    bool hdr_image;
+     struct gl_next_opts *next_opts;
+     struct cache shader_cache, icc_cache;
+     struct mp_csp_equalizer_state *video_eq;
+@@ -195,6 +200,9 @@ struct gl_next_opts {
+     int border_background;
+     float background_blur_radius;
+     float corner_rounding;
++    int flip; // 1: left and right, 2: top and bottom, 3: both
++    int hdr_peak, hdr_contrast;
++    char *hdr_gamut;
+     bool inter_preserve;
+ #if PL_API_VER >= 418
+     int frame_interp_algo;
+@@ -244,6 +252,12 @@ const struct m_sub_options gl_next_conf = {
+             ,{"blur", BACKGROUND_BLUR})},
+         {"background-blur-radius", OPT_FLOAT(background_blur_radius)},
+         {"corner-rounding", OPT_FLOAT(corner_rounding), M_RANGE(0, 1)},
++        {"video-flip", OPT_CHOICE(flip, {"no", 0}, {"horizontal", 1},
++            {"vertical", 2}, {"both", 3})},
++        {"hdr-target-peak", OPT_CHOICE(hdr_peak, {"no", 0}), M_RANGE(10, 10000)},
++        {"hdr-target-contrast", OPT_CHOICE(hdr_contrast, {"auto", 0}, {"inf", -1}),
++            M_RANGE(10, 10 / PL_COLOR_HDR_BLACK)},
++        {"hdr-target-gamut", OPT_STRING(hdr_gamut)},
+         {"interpolation-preserve", OPT_BOOL(inter_preserve)},
+ #if PL_API_VER >= 418
+         {"motion-algo", OPT_CHOICE(frame_interp_algo,
+@@ -1215,6 +1229,25 @@ static void info_callback(void *priv, const struct pl_render_info *info)
+     pl_dispatch_info_move(&frame->info[info->index], info->pass);
+ }
+ 
++// With --hdr-target-peak, HDR pictures get a target of their own, from the first one
++// on. A program that waits for the format of the video to set --target-peak is
++// always too late for that, and every change takes new shaders.
++static void pick_target(struct mppl_video *p, const struct mp_image *img)
++{
++    const struct gl_video_opts *opts = p->opts_cache->opts;
++    const struct gl_next_opts *next = p->next_opts;
++    if (img)
++        p->hdr_image = pl_color_transfer_is_hdr(img->params.color.transfer);
++    if (next->hdr_peak && p->hdr_image) {
++        p->target = (struct target_opts){ PL_COLOR_PRIM_BT_2020, PL_COLOR_TRC_PQ, next->hdr_peak,
++                                          next->hdr_contrast, 1,
++                                          next->hdr_gamut && next->hdr_gamut[0] ? next->hdr_gamut : NULL };
++    } else {
++        p->target = (struct target_opts){ opts->target_prim, opts->target_trc, opts->target_peak,
++                                          opts->target_contrast, next->target_hint, opts->target_gamut };
++    }
++}
++
+ static void update_options(struct mppl_video *p)
+ {
+     pl_options pars = p->pars;
+@@ -1222,6 +1255,7 @@ static void update_options(struct mppl_video *p)
+     changed = m_config_cache_update(p->next_opts_cache) || changed;
+     if (changed)
+         update_render_options(p);
++    pick_target(p, NULL);
+ 
+     update_lut(p, &p->next_opts->lut);
+     pars->params.lut = p->next_opts->lut.lut;
+@@ -1248,13 +1282,13 @@ static void apply_target_contrast(struct mppl_video *p, struct pl_color_space *c
+     const struct gl_video_opts *opts = p->opts_cache->opts;
+ 
+     // Auto mode, use target value if available
+-    if (!opts->target_contrast) {
++    if (!p->target.contrast) {
+         color->hdr.min_luma = min_luma;
+         return;
+     }
+ 
+     // Infinite contrast
+-    if (opts->target_contrast == -1) {
++    if (p->target.contrast == -1) {
+         color->hdr.min_luma = 1e-7;
+         mp_assert(color->hdr.min_luma > 0);
+         return;
+@@ -1269,7 +1303,7 @@ static void apply_target_contrast(struct mppl_video *p, struct pl_color_space *c
+         .out_max = &color->hdr.max_luma
+     ));
+ 
+-    color->hdr.min_luma = color->hdr.max_luma / opts->target_contrast;
++    color->hdr.min_luma = color->hdr.max_luma / p->target.contrast;
+ }
+ 
+ static void apply_target_options(struct mppl_video *p, struct pl_frame *target,
+@@ -1285,20 +1319,20 @@ static void apply_target_options(struct mppl_video *p, struct pl_frame *target,
+     // If swapchain returned a value use this, override is used in hint
+     if (p->output_levels)
+         target->repr.levels = p->output_levels;
+-    if (opts->target_prim && (!target->color.primaries || !hint))
+-        target->color.primaries = opts->target_prim;
+-    if (opts->target_trc && (!target->color.transfer || !hint))
+-        target->color.transfer = opts->target_trc;
+-    if (opts->target_peak && (!target->color.hdr.max_luma || !hint))
+-        target->color.hdr.max_luma = opts->target_peak;
++    if (p->target.prim && (!target->color.primaries || !hint))
++        target->color.primaries = p->target.prim;
++    if (p->target.trc && (!target->color.transfer || !hint))
++        target->color.transfer = p->target.trc;
++    if (p->target.peak && (!target->color.hdr.max_luma || !hint))
++        target->color.hdr.max_luma = p->target.peak;
+     if (target_ref_luma && (!target->color.hdr.max_luma || !hint) &&
+         use_ref_luma(&target->color, target_csp)) {
+         target->color.hdr.max_luma = target_ref_luma;
+     }
+     if ((!target->color.hdr.min_luma || !hint))
+         apply_target_contrast(p, &target->color, min_luma);
+-    if (opts->target_gamut)
+-        mp_parse_raw_primaries(mp_null_log, opts->target_gamut, &target->color.hdr.prim);
++    if (p->target.gamut)
++        mp_parse_raw_primaries(mp_null_log, p->target.gamut, &target->color.hdr.prim);
+     int dither_depth = opts->dither_depth;
+     if (dither_depth == 0)
+         dither_depth = p->fb_depth;
+@@ -1385,6 +1419,22 @@ struct frame_params {
+     double pts_offset;
+ };
+ 
++// This comes before the picture is rotated, but the sides of the option are
++// those of the display. Subtitles stay as they are.
++static const struct pl_distort_params *get_flip(struct mppl_video *p, struct mp_image *img)
++{
++    int flip = p->next_opts->flip;
++    if (img && img->params.rotate % 180 == 90)
++        flip = flip >> 1 | (flip & 1) << 1;
++    if (img && img->params.vflip)
++        flip ^= 2;
++    if (!flip)
++        return NULL;
++    pl_matrix2x2 m = { .m = {{flip & 1 ? -1 : 1, 0}, {0, flip & 2 ? -1 : 1}}, };
++    p->pars->distort_params.transform.mat = m;
++    return &p->pars->distort_params;
++}
++
+ static struct frame_params get_frame_params(struct mppl_video *p, struct vo_frame *frame)
+ {
+     pl_options pars = p->pars;
+@@ -1406,13 +1456,7 @@ static struct frame_params get_frame_params(struct mppl_video *p, struct vo_fram
+         params.frame_interp_params = NULL;
+ #endif
+ 
+-    if (frame->current && frame->current->params.vflip) {
+-        pl_matrix2x2 m = { .m = {{1, 0}, {0, -1}}, };
+-        pars->distort_params.transform.mat = m;
+-        params.distort_params = &pars->distort_params;
+-    } else {
+-        params.distort_params = NULL;
+-    }
++    params.distort_params = get_flip(p, frame->current);
+ 
+     return (struct frame_params){ params, can_interpolate, pts_offset };
+ }
+@@ -1545,7 +1589,7 @@ static struct pl_color_space get_target_csp(struct mppl_video *p, bool *unknown,
+     float target_ref_luma = 0;
+     if (target_unknown) {
+         target_csp = (struct pl_color_space){
+-            .transfer = opts->target_trc ? opts->target_trc : pl_color_space_hdr10.transfer };
++            .transfer = p->target.trc ? p->target.trc : pl_color_space_hdr10.transfer };
+     } else {
+         target_ref_luma = get_ref_luma(p);
+     }
+@@ -1559,13 +1603,14 @@ enum mppl_video_hint mppl_video_get_target_hint(struct mppl_video *p, struct vo_
+                                                 struct pl_color_space *out_hint)
+ {
+     const struct gl_video_opts *opts = p->opts_cache->opts;
++    pick_target(p, frame->current);
+     bool target_unknown;
+     float target_ref_luma;
+     struct pl_color_space target_csp = get_target_csp(p, &target_unknown, &target_ref_luma);
+ 
+     struct pl_color_space hint = {0};
+-    bool target_hint = p->next_opts->target_hint == 1 ||
+-                       (p->next_opts->target_hint == -1 && !target_unknown);
++    bool target_hint = p->target.hint == 1 ||
++                       (p->target.hint == -1 && !target_unknown);
+     if (target_hint && frame->current) {
+         struct pl_color_space image_csp = get_image_csp(p, frame->current);
+         const struct pl_color_space *source = &image_csp;
+@@ -1579,7 +1624,7 @@ enum mppl_video_hint mppl_video_get_target_hint(struct mppl_video *p, struct vo_
+             hint = *target;
+             if (pl_color_transfer_is_hdr(hint.transfer) && !pl_primaries_valid(&hint.hdr.prim))
+                 pl_color_space_merge(&hint, source);
+-            if (target_unknown && !opts->target_trc && !pl_color_transfer_is_hdr(source->transfer))
++            if (target_unknown && !p->target.trc && !pl_color_transfer_is_hdr(source->transfer))
+                 hint = *source;
+             // Restore target luminance if it was present, note that we check
+             // max_luma only, this make sure that max_cll/max_fall is not take
+@@ -1622,14 +1667,14 @@ enum mppl_video_hint mppl_video_get_target_hint(struct mppl_video *p, struct vo_
+             hint.hdr.max_cll  = target->hdr.max_cll;
+             hint.hdr.max_fall = target->hdr.max_fall;
+         }
+-        if (opts->target_prim)
+-            hint.primaries = opts->target_prim;
+-        if (opts->target_gamut)
+-            mp_parse_raw_primaries(mp_null_log, opts->target_gamut, &hint.hdr.prim);
+-        if (opts->target_trc)
+-            hint.transfer = opts->target_trc;
+-        if (opts->target_peak)
+-            hint.hdr.max_luma = opts->target_peak;
++        if (p->target.prim)
++            hint.primaries = p->target.prim;
++        if (p->target.gamut)
++            mp_parse_raw_primaries(mp_null_log, p->target.gamut, &hint.hdr.prim);
++        if (p->target.trc)
++            hint.transfer = p->target.trc;
++        if (p->target.peak)
++            hint.hdr.max_luma = p->target.peak;
+         if (target_ref_luma && use_ref_luma(&hint, &target_csp))
+             hint.hdr.max_luma = target_ref_luma;
+         // The SDR black point was inferred from the peak known before the
+@@ -1732,7 +1777,7 @@ bool mppl_video_render_frame(struct mppl_video *p, struct vo_frame *frame,
+                                     pl_raw_primaries_get(target.color.primaries));
+     }
+     if (target.color.transfer == PL_COLOR_TRC_SRGB && frame->current &&
+-        ((opts->sdr_adjust_gamma == 0 && opts->target_trc == PL_COLOR_TRC_UNKNOWN) ||
++        ((opts->sdr_adjust_gamma == 0 && p->target.trc == PL_COLOR_TRC_UNKNOWN) ||
+          opts->sdr_adjust_gamma == -1))
+     {
+         enum pl_color_transfer image_trc = get_image_csp(p, frame->current).transfer;
+@@ -2008,6 +2053,7 @@ void mppl_video_screenshot(struct mppl_video *p, struct voctrl_screenshot *args)
+     // the resulting mix is the correct frame for this PTS
+     struct pl_frame image = *(struct pl_frame *) mix.frames[0];
+     struct mp_image *mpi = image.user_data;
++    params.distort_params = get_flip(p, mpi);
+ 
+     // Clear reference luminance before taking a screenshot, we want screenshot
+     // to be independent of the system reference luminance.
+diff --git a/video/out/vo_gpu_next.c b/video/out/vo_gpu_next.c
+index a26b97d..ebf7c37 100644
+--- a/video/out/vo_gpu_next.c
++++ b/video/out/vo_gpu_next.c
+@@ -98,6 +98,7 @@ static bool draw_frame(struct vo *vo, struct vo_frame *frame)
+     int fb_depth = sw->fns->color_depth ? sw->fns->color_depth(sw) : 0;
+ 
+     struct mp_image_params target_params;
++    p->ra_ctx->shown_transfer = swframe.color_space.transfer;
+     bool ok = mppl_video_render_frame(p->renderer, frame, &swframe, fb_depth,
+                                       hint_mode == MPPL_VIDEO_HINT_NONE ? NULL : &hint,
+                                       &target_params);

@@ -1,0 +1,17 @@
+Moonlit
+
+You may use Moonlit free of charge, at home and at work, and pass on the
+unchanged installer or zip file free of charge. You may not sell it or pass
+on a changed version of Moonlit itself.
+
+The parts made by others keep their own licences, which are listed in
+licenses/THIRD-PARTY.md. Nothing here limits the rights those licences give
+you. In particular you may replace the libraries in the folder "core" with
+your own versions, change Moonlit for your own use to work with them, and
+reverse engineer it to debug such changes.
+
+Moonlit is provided as it is, without warranty of any kind. As far as the law
+allows, its makers are not liable for any damage that comes from using it.
+
+Moonlit is not made, sponsored or endorsed by NVIDIA or by the mpv and FFmpeg
+projects. NVIDIA, GeForce and RTX are trademarks of NVIDIA Corporation.
