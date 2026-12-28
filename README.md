@@ -4,7 +4,7 @@
 
 <p align="center">A free video player for Windows 10 and 11. While you watch, its AI fills in the movement<br>between the frames of a film, so that a jerky pan becomes a smooth one.</p>
 
-<p align="center"><a href="https://moonlit.fanxy.ca/"><img src="docs/intro/images/download.svg" height="48" alt="Download for Windows"></a></p>
+<p align="center"><a href="../../releases/latest"><img src="docs/intro/images/download.svg" height="48" alt="Download for Windows"></a></p>
 
 <p align="center"><a href="README.zh-CN.md">简体中文</a> · <a href="#what-you-need">What you need</a> · <a href="../../issues">Report a problem</a></p>
 
@@ -57,7 +57,7 @@ Three themes are included. A small text file is enough to make your own.
 
 ## Download
 
-**[Get the latest version](https://moonlit.fanxy.ca/)**, free, without ads or an account.
+**[Get the latest version](../../releases/latest)**, free, without ads or an account.
 
 - **`setup.exe`** installs Moonlit for you alone and needs no administrator rights.
 - **`portable.zip`** needs no installation: unpack it and open `moonlit.exe`.

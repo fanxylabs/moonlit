@@ -4,7 +4,7 @@
 
 <p align="center">Windows 10 和 11 上的免费视频播放器。你看片的同时，AI 会补出两张画面之间的动作，<br>一顿一顿的横移镜头，就变得顺滑。</p>
 
-<p align="center"><a href="https://moonlit.fanxy.ca/"><img src="docs/intro/images/download-zh.svg" height="48" alt="下载 Windows 版"></a></p>
+<p align="center"><a href="../../releases/latest"><img src="docs/intro/images/download-zh.svg" height="48" alt="下载 Windows 版"></a></p>
 
 <p align="center"><a href="README.md">English</a> · <a href="#需要什么">需要什么</a> · <a href="../../issues">反馈问题</a></p>
 
@@ -57,7 +57,7 @@
 
 ## 下载
 
-**[下载最新版](https://moonlit.fanxy.ca/)**，免费，没有广告，不用注册。
+**[下载最新版](../../releases/latest)**，免费，没有广告，不用注册。
 
 - **`setup.exe`**：安装版，只装给你自己用，不需要管理员权限。
 - **`portable.zip`**：免安装版，解压后打开 `moonlit.exe`。
