@@ -1,4 +1,6 @@
-<p align="center"><img src="docs/intro/images/banner-zh.jpg" alt="Fanxy Moonlit 正在播放影片，玻璃控制条浮在画面上"></p>
+<p align="center"><a href="https://moonlit.fanxy.ca/"><img src="docs/intro/images/moon-zh.webp" alt="月亮从 Fanxy Moonlit 上方升起：先是原片的 12 张画面，再是 30 张和 60 张，蓝色的是补出来的"></a></p>
+
+<p align="center"><sub>点一下月亮，到我们的网站自己切换 24、60 和 120 帧。</sub></p>
 
 <h1 align="center">电影缺的画面，Fanxy Moonlit 帮你补上</h1>
 
@@ -6,19 +8,31 @@
 
 <p align="center"><a href="../../releases/latest"><img src="docs/intro/images/download-zh.svg" height="48" alt="下载 Windows 版"></a></p>
 
-<p align="center"><a href="README.md">English</a> · <a href="#需要什么">需要什么</a> · <a href="../../issues">反馈问题</a></p>
+<p align="center"><a href="README.md">English</a> · <b>简体中文</b> · <a href="README.zh-TW.md">繁體中文</a> · <a href="README.ja.md">日本語</a></p>
+
+<p align="center"><a href="#需要什么">需要什么</a> · <a href="../../issues">反馈问题</a></p>
 
 ## 24 帧、60 帧、120 帧
 
-电影每秒 24 帧，Moonlit 可以补到 60 帧或 120 帧。下面是同一个一秒多的镜头，放慢到四分之一速度，这样任何屏幕都看得出差别：
+电影每秒 24 帧，Moonlit 可以补到 60 帧或 120 帧。下面是同一个一秒多的镜头，放慢以后，任何屏幕都看得出差别：
+
+<details open>
+<summary><b>四分之一速度</b></summary>
+<br>
 
 ![同一个镜头的慢动作：24 帧一格一格地跳，60 帧顺了很多，120 帧像在滑动](docs/intro/images/slow.webp)
 
-这是正常速度下的 24 帧和 60 帧：
+</details>
+
+<details>
+<summary><b>原速</b>：上面 24 帧，下面 60 帧</summary>
+<br>
 
 ![同一个镜头的正常速度，上面 24 帧，下面 60 帧](docs/intro/images/motion.webp)
 
 屏幕有 120 Hz 或更高的话，可以看[三种帧率的原速视频](docs/intro/images/compare-120fps.mp4?raw=true)（2.5 MB）。
+
+</details>
 
 在播放器里只是一个开关。AI 插帧需要 NVIDIA RTX 显卡，第一次用要下载一个组件。
 
@@ -42,6 +56,8 @@
 </p>
 
 打开 Moonlit，上次的影片就停在你离开的地方。播放列表在画面旁边打开，从不盖在上面；每个视频旁边有一个小月亮，看得越多越圆。选过的音轨和字幕，下一集照样用。这些记录只留在你的电脑里。
+
+![小月亮随着观看慢慢变圆：没看过、看了一点、一半、快看完、看完](docs/intro/images/phases-zh.svg)
 
 ## 还没坐稳，片子就开了
 

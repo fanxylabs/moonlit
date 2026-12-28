@@ -1,4 +1,6 @@
-<p align="center"><img src="docs/intro/images/banner.jpg" alt="Fanxy Moonlit playing a film, with its glass control bar over the picture"></p>
+<p align="center"><a href="https://moonlit.fanxy.ca/"><img src="docs/intro/images/moon.webp" alt="A moon rises over Fanxy Moonlit, first with the 12 frames a film has for it, then with 30 and with 60: the added ones are blue"></a></p>
+
+<p align="center"><sub>Click the moon to switch between 24, 60 and 120 yourself, on our website.</sub></p>
 
 <h1 align="center">Fanxy Moonlit draws the frames<br>your films never had</h1>
 
@@ -6,19 +8,31 @@
 
 <p align="center"><a href="../../releases/latest"><img src="docs/intro/images/download.svg" height="48" alt="Download for Windows"></a></p>
 
-<p align="center"><a href="README.zh-CN.md">简体中文</a> · <a href="#what-you-need">What you need</a> · <a href="../../issues">Report a problem</a></p>
+<p align="center"><b>English</b> · <a href="README.zh-CN.md">简体中文</a> · <a href="README.zh-TW.md">繁體中文</a> · <a href="README.ja.md">日本語</a></p>
+
+<p align="center"><a href="#what-you-need">What you need</a> · <a href="../../issues">Report a problem</a></p>
 
 ## 24, 60 and 120
 
-Films have 24 frames per second. Moonlit can show you 60 or 120. This is the same second and a half three times, slowed down to a quarter so that any screen can show the difference:
+Films have 24 frames per second. Moonlit can show you 60 or 120. This is the same second and a half three times. Slowed down, any screen can show the difference:
+
+<details open>
+<summary><b>Quarter speed</b></summary>
+<br>
 
 ![The same shot in slow motion: 24 frames per second moves in steps, 60 is smoother, 120 glides](docs/intro/images/slow.webp)
 
-And this is 24 next to 60 at normal speed:
+</details>
+
+<details>
+<summary><b>Full speed</b>: 24 above, 60 below</summary>
+<br>
 
 ![The same shot at normal speed, 24 frames per second above and 60 below](docs/intro/images/motion.webp)
 
 If your screen runs at 120 Hz or more, watch [all three at full speed](docs/intro/images/compare-120fps.mp4?raw=true) (video, 2.5 MB).
+
+</details>
 
 It is one switch in the player. The AI needs an NVIDIA RTX card and a one-time download.
 
@@ -42,6 +56,8 @@ Everything is off until you turn it on. **Original** takes you back to the untou
 </p>
 
 Open Moonlit and your last film is waiting where you stopped. The playlist opens beside the picture, never on top of it, and a small moon next to each video fills up as you watch. The audio track and subtitles you choose stay chosen for the next episode. All of this is stored only on your computer.
+
+![A small moon fills up while you watch: not seen, just started, halfway, nearly done, seen](docs/intro/images/phases.svg)
 
 ## It opens before you settle in
 
