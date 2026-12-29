@@ -8,6 +8,8 @@
 
 <p align="center"><a href="../../releases/latest"><img src="docs/intro/images/download.svg" height="48" alt="Download for Windows"></a></p>
 
+<p align="center">▶ <a href="https://youtu.be/juy6WJb0rLs">Watch the video</a> (54 seconds, on YouTube)</p>
+
 <p align="center"><b>English</b> · <a href="README.zh-CN.md">简体中文</a> · <a href="README.zh-TW.md">繁體中文</a> · <a href="README.ja.md">日本語</a></p>
 
 <p align="center"><a href="#what-you-need">What you need</a> · <a href="../../issues">Report a problem</a></p>

@@ -8,6 +8,8 @@
 
 <p align="center"><a href="../../releases/latest"><img src="docs/intro/images/download-zht.svg" height="48" alt="下載 Windows 版"></a></p>
 
+<p align="center">▶ <a href="https://youtu.be/juy6WJb0rLs">看示範影片</a>（54 秒，在 YouTube 上）</p>
+
 <p align="center"><a href="README.md">English</a> · <a href="README.zh-CN.md">简体中文</a> · <b>繁體中文</b> · <a href="README.ja.md">日本語</a></p>
 
 <p align="center"><a href="#需要什麼">需要什麼</a> · <a href="../../issues">回報問題</a></p>

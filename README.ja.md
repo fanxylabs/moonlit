@@ -8,6 +8,8 @@
 
 <p align="center"><a href="../../releases/latest"><img src="docs/intro/images/download-ja.svg" height="48" alt="Windows 版をダウンロード"></a></p>
 
+<p align="center">▶ <a href="https://youtu.be/juy6WJb0rLs">紹介動画を見る</a>（54 秒、YouTube）</p>
+
 <p align="center"><a href="README.md">English</a> · <a href="README.zh-CN.md">简体中文</a> · <a href="README.zh-TW.md">繁體中文</a> · <b>日本語</b></p>
 
 <p align="center"><a href="#必要なもの">必要なもの</a> · <a href="../../issues">問題を報告</a></p>
